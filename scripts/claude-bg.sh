@@ -259,14 +259,14 @@ def scaffold_cwd(cwd: Path, label: str, persona: str = "default", claude_md: Opt
     if not claude_md_path.exists():
         if claude_md:
             # custom template path provided by --claude-md
-            custom_path = Path(claude_md)
+            custom_path = Path(claude_md).expanduser().resolve()
             if not custom_path.exists():
                 die(f"custom CLAUDE.md template not found: {custom_path}")
             template_content = custom_path.read_text()
         else:
             template_path = TEMPLATES_DIR / f"{persona}.md"
             if not template_path.exists():
-                die(f"persona template not found: {template_path}")
+                die(f"persona template not found: {template_path}\n  (TEMPLATES_DIR resolved to: {TEMPLATES_DIR})")
             template_content = template_path.read_text()
         claude_md_path.write_text(template_content.replace("{label}", label))
         info(f"created CLAUDE.md (persona: {persona if not claude_md else 'custom'})")
@@ -277,7 +277,7 @@ def scaffold_cwd(cwd: Path, label: str, persona: str = "default", claude_md: Opt
     memory_index = memory_dir / "MEMORY.md"
     if not memory_index.exists():
         memory_index.write_text("")
-        info(f"created memory/ directory")
+        info("created memory/ directory")
 
 
 # ----- tmux wrappers ---------------------------------------------------------
