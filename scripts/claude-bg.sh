@@ -764,7 +764,7 @@ def cmd_rm(args) -> None:
         info(f"killing {tmux_name}")
         tmux_kill(tmux_name)
 
-    # 삭제 전 .env 토큰 비활성화
+    # 삭제 전 .env 토큰 비활성화 (crash 후 잔여 토큰 정리)
     deactivate_token(label)
     info(f"deactivated token for {label}")
 
