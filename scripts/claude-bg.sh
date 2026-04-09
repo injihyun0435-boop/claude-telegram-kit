@@ -290,11 +290,15 @@ def scaffold_cwd(cwd: Path, label: str, persona: str = "default", claude_md: Opt
     # on-stop.sh 생성 (템플릿 기반, {memory_dir} 치환)
     kit_root = Path(__file__).resolve().parent.parent
     on_stop_tpl = kit_root / "templates" / "on-stop.sh"
+    if not on_stop_tpl.exists():
+        info(f"on-stop.sh 템플릿을 찾을 수 없습니다: {on_stop_tpl}")
     if on_stop_tpl.exists() and not on_stop_path.exists():
         content = on_stop_tpl.read_text()
         content = content.replace("{memory_dir}", str(memory_dir))
         on_stop_path.write_text(content)
         os.chmod(on_stop_path, 0o755)
+        if "{memory_dir}" in on_stop_path.read_text():
+            info(f"WARNING: on-stop.sh에 미치환 플레이스홀더 '{{memory_dir}}'가 남아있습니다: {on_stop_path}")
 
     # .claude/settings.json 생성 (템플릿 기반, {on_stop_path} 치환)
     hooks_tpl = kit_root / "templates" / "hooks-settings.json.tpl"
