@@ -429,6 +429,89 @@ clbg restart → stop(deactivate) → resume(activate) → 토큰 교체 완료
 
 ---
 
+## 자동 재시작 (Auto-restart)
+
+`clbg start` 및 `clbg resume`는 기본적으로 bare `claude` 대신 **wrapper 스크립트**를
+tmux 안에서 실행합니다. wrapper는 다음을 처리합니다:
+
+### 동작 원리
+
+1. **세션 resume**: wrapper가 시작되면 `~/.claude.json`에서 `lastSessionId`를 읽고,
+   해당 세션의 jsonl 파일이 존재하면 `--resume`으로 이어서 실행합니다. jsonl이 없거나
+   `lastSessionId`가 없으면 새 UUID로 fresh session을 시작합니다.
+
+2. **자동 재시작 루프**: Claude Code 프로세스가 종료되면(OOM, 네트워크 오류, idle
+   타임아웃 등) wrapper가 자동으로 다시 시작합니다. 이전 세션의 컨텍스트가 resume을
+   통해 유지됩니다.
+
+3. **Crash loop 감지**: 매 종료 시 RETRIES 카운터가 증가하며, 5분 이상
+   실행 후 종료된 경우에만 카운터가 리셋됩니다. 20회 초과 시 300초 백오프
+   후 카운터를 리셋합니다. 재시작 간격은 `5 * min(retries, 5)` 초로
+   점진적으로 증가합니다.
+
+4. **토큰 활성화/비활성화**: wrapper 시작 시 `.env`에 실제 봇 토큰을 기록하고,
+   wrapper 종료 시(루프 탈출, SIGTERM, SIGINT) `.env`를 `DISABLED`로 변경합니다.
+   이를 통해 wrapper가 죽은 상태에서 다른 프로세스가 같은 토큰으로 polling하는
+   충돌을 방지합니다.
+
+### 파일 위치
+
+```
+~/.claude-bg/<label>/
+├── run.sh          ← _generate_wrapper()가 자동 생성 (직접 편집 금지)
+└── restart.log     ← 재시작 이벤트 로그
+```
+
+### 일회성 실행 (--no-restart)
+
+`--no-restart` 플래그를 사용하면 wrapper 없이 bare `claude`를 직접 실행합니다.
+디버깅이나 단발성 테스트에 유용합니다:
+
+```bash
+clbg start mybot --bg --no-restart    # wrapper 없이 일회성 실행
+clbg start mybot --bg                 # 기본: auto-restart wrapper 사용
+```
+
+---
+
+## 메모리 자동 저장 (Memory Auto-save)
+
+세션이 종료될 때 자동으로 기록을 남기는 메커니즘입니다.
+
+### 동작 원리
+
+1. **Stop hook 트리거**: Claude Code의 Stop hook이 세션 종료 시 자동으로
+   `on-stop.sh`를 실행합니다. 이 스크립트는 `clbg new`가 컨테이너 cwd를
+   scaffold할 때 `templates/on-stop.sh` 템플릿으로부터 생성됩니다.
+
+2. **session-log.md 기록**: `on-stop.sh`는 `memory/session-log.md`에 종료
+   시각을 append합니다. 시간이 지나면 이 파일이 세션 히스토리 타임라인이 됩니다.
+
+3. **CLAUDE.md 유도**: 컨테이너의 CLAUDE.md에 "중요한 결정이나 맥락은 세션 종료
+   전에 memory/에 저장해주세요"라는 지시를 포함시켜, Claude가 사전에 중요 맥락을
+   memory/ 디렉토리에 마크다운 파일로 저장하도록 유도합니다.
+
+### 한계
+
+- **crash 시 미실행**: Stop hook은 Claude Code가 정상적으로 종료될 때만
+  실행됩니다. OOM kill, SIGKILL, 네트워크 단절 등으로 프로세스가 비정상
+  종료되면 hook이 트리거되지 않습니다.
+- **기록 범위**: on-stop.sh는 종료 시각만 기록합니다. 세션 중 어떤 작업을
+  했는지는 Claude가 CLAUDE.md 지시에 따라 memory/에 직접 남겨야 합니다.
+
+### 파일 위치
+
+```
+~/.claude-bg/<label>/
+├── .claude/
+│   └── settings.json    ← Stop hook 설정 (hooks-settings.json 템플릿 기반)
+├── on-stop.sh           ← Stop hook 스크립트 (on-stop.sh 템플릿 기반)
+└── memory/
+    └── session-log.md   ← 세션 종료 시각 로그 (자동 생성)
+```
+
+---
+
 ## Why not Telegram topics?
 
 We investigated. The official plugin's source has zero references to
