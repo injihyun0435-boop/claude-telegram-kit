@@ -390,9 +390,18 @@ def cmd_new(args) -> None:
     info(f"injecting trust into ~/.claude.json for {cwd}")
     inject_trust(cwd)
 
+    bot_username = None
+    token = getattr(args, "token", None)
+    if token:
+        token = token.strip()
+        if not re.match(r"^\d{6,}:[A-Za-z0-9_-]{30,}$", token):
+            die("token doesn't look like a valid Telegram bot token (expected '123456789:AA...')")
+        bot_username = _try_fetch_bot_username(token)
+
     containers[label] = {
         "createdAt": datetime.now(timezone.utc).isoformat(),
-        "botUsername": None,
+        "botUsername": f"@{bot_username}" if bot_username else None,
+        "botToken": token,
         "stateDir": str(state_dir),
         "cwd": str(cwd),
         "tmuxSession": tmux_name,
@@ -401,20 +410,45 @@ def cmd_new(args) -> None:
     save_containers(data)
     info(f"registered in containers.json")
 
+    # --token provided: write .env + set up allowlist + start
+    if token:
+        env_path = state_dir / ".env"
+        env_path.write_text(f"TELEGRAM_BOT_TOKEN={token}\n")
+        os.chmod(env_path, 0o600)
+        info(f"linked token" + (f" (@{bot_username})" if bot_username else ""))
+
+        # --allow: pre-populate allowlist (skips pairing entirely)
+        allow_ids = getattr(args, "allow", None)
+        if allow_ids:
+            access_path = state_dir / "access.json"
+            access = load_json(access_path)
+            access["allowFrom"] = [str(uid).strip() for uid in allow_ids.split(",")]
+            access["dmPolicy"] = "allowlist"
+            save_json_atomic(access_path, access, mode=0o600)
+            info(f"allowlist: {access['allowFrom']}")
+        else:
+            # No --allow: set pairing mode so user can DM to pair
+            access_path = state_dir / "access.json"
+            access = load_json(access_path)
+            access["dmPolicy"] = "pairing"
+            save_json_atomic(access_path, access, mode=0o600)
+            info("pairing mode enabled — DM the bot to get a code")
+
+        # Auto-start in detached mode
+        info("auto-starting session...")
+        args.bg = True
+        args.no_restart = False
+        cmd_start(args)
+        return
+
     print()
     print(bold("Next steps:"))
     print(f"  1. Open @BotFather on Telegram, send /newbot, create a new bot")
     print(f"  2. Copy the token (looks like 123456789:AAH...)")
-    print(f"  3. Link it to this container:")
+    print(f"  3. Create with token directly:")
+    print(f"       {bold(f'clbg new {label} --token <token> --allow <your_telegram_id>')}")
+    print(f"     or link separately:")
     print(f"       {bold(f'clbg link {label} <token>')}")
-    print(f"  4. Bootstrap allowlist — temporarily flip to pairing mode, DM your")
-    print(f"     new bot, pair, then flip back to allowlist:")
-    print(f"       {dim('# Claude session pointed at this container:')}")
-    print(f"       {bold(f'clbg exec {label} /telegram:access policy pairing')}")
-    print(f"       {dim('# (DM your new bot to get a pairing code)')}")
-    print(f"       {bold(f'clbg exec {label} /telegram:access pair <code>')}")
-    print(f"       {bold(f'clbg exec {label} /telegram:access policy allowlist')}")
-    print(f"  5. Start the background session:")
     print(f"       {bold(f'clbg start {label}')}")
 
 
@@ -680,6 +714,10 @@ def cmd_start(args) -> None:
     if tmux_has(tmux_name):
         die(f"tmux session '{tmux_name}' already running. Use: clbg attach {label}")
 
+    # .env에 실제 토큰 기록 (토큰 격리: start 시 활성화)
+    activate_token(label)
+    info(f"activated token for {label}")
+
     no_restart = getattr(args, "no_restart", False)
 
     if no_restart:
@@ -709,6 +747,10 @@ def cmd_resume(args) -> None:
     tmux_name = c["tmuxSession"]
     if tmux_has(tmux_name):
         die(f"tmux session '{tmux_name}' already running. Use: clbg attach {label}")
+
+    # .env에 실제 토큰 기록 (토큰 격리: resume 시 활성화)
+    activate_token(label)
+    info(f"activated token for {label}")
 
     no_restart = getattr(args, "no_restart", False)
 
@@ -866,6 +908,37 @@ def _pad(s: str, w: int) -> str:
     return s + " " * max(0, w - _visible_len(s))
 
 
+def cmd_approve(args) -> None:
+    """Approve a pairing code or add a Telegram user ID to the allowlist."""
+    label = args.label
+    validate_label(label)
+    c = get_container(label)
+    state_dir = Path(c["stateDir"])
+    access_path = state_dir / "access.json"
+    access = load_json(access_path)
+    value = args.value.strip()
+
+    # If value looks like a pairing code (hex, 6 chars), find it in pending
+    if re.match(r'^[0-9a-f]{6}$', value) and value in access.get("pending", {}):
+        entry = access["pending"].pop(value)
+        sender_id = str(entry["senderId"])
+        if sender_id not in access.get("allowFrom", []):
+            access.setdefault("allowFrom", []).append(sender_id)
+        access["dmPolicy"] = "allowlist"
+        save_json_atomic(access_path, access, mode=0o600)
+        info(f"approved pairing code {value} → user {sender_id}")
+        info("switched to allowlist mode")
+    elif re.match(r'^\d+$', value):
+        # Raw Telegram user ID
+        if value not in access.get("allowFrom", []):
+            access.setdefault("allowFrom", []).append(value)
+        access["dmPolicy"] = "allowlist"
+        save_json_atomic(access_path, access, mode=0o600)
+        info(f"added user {value} to allowlist")
+    else:
+        die(f"'{value}' is not a valid pairing code or Telegram user ID")
+
+
 def cmd_status(args) -> None:
     label = args.label
     validate_label(label)
@@ -974,12 +1047,21 @@ def build_parser() -> argparse.ArgumentParser:
                     help="CLAUDE.md persona template (default: default)")
     sp.add_argument("--claude-md", metavar="PATH",
                     help="path to a custom CLAUDE.md template (overrides --persona)")
+    sp.add_argument("--token", metavar="TOKEN",
+                    help="Telegram bot token — auto-links, starts, and opens pairing")
+    sp.add_argument("--allow", metavar="IDS",
+                    help="comma-separated Telegram user IDs to pre-approve (skips pairing)")
     sp.set_defaults(func=cmd_new)
 
     sp = sub.add_parser("link", help="link a bot token to an existing container")
     _label_arg(sp)
     sp.add_argument("token", help="Telegram bot token from BotFather")
     sp.set_defaults(func=cmd_link)
+
+    sp = sub.add_parser("approve", help="approve a pairing code or add a Telegram user ID")
+    _label_arg(sp)
+    sp.add_argument("value", help="pairing code (6-char hex) or Telegram user ID")
+    sp.set_defaults(func=cmd_approve)
 
     sp = sub.add_parser("start", help="start a fresh claude session for a container")
     _label_arg(sp); _bg_flag(sp)
