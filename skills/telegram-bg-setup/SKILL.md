@@ -76,26 +76,7 @@ fi
 Warn the user that plugin upgrades will wipe this patch. Re-apply from
 `server.ts.orig` after upgrades.
 
-## Step 4 — create a container with `clbg new`
-
-Pick a label (alphanumeric + underscore/dash). Ask the user if they don't
-have one in mind. Suggest `main` for the first, `work`/`personal`/`test`
-for subsequent.
-
-```bash
-clbg new <label> --notes "<short description>"
-```
-
-This does everything automatically:
-1. Creates `~/.claude-bg/<label>/` (container's cwd)
-2. Creates `~/.claude/channels/telegram-<label>/` with `.env` and `access.json`
-3. Pre-injects trust fields into `~/.claude.json` — **this is the magic
-   that stops all first-run dialogs from ambushing the detached session**
-4. Registers the container in `~/.claude-bg/containers.json`
-
-The command prints the next steps — follow them literally.
-
-## Step 5 — create a Telegram bot
+## Step 4 — create a Telegram bot
 
 The user does this interactively. Give them exact instructions:
 
@@ -105,67 +86,67 @@ The user does this interactively. Give them exact instructions:
 > 1. A **name** (shown in chat headers, can contain spaces)
 > 2. A **username** ending in `bot` (e.g. `my_assistant_bot`)
 >
-> It replies with a token that looks like `123456789:AAH...`. Paste it into
-> the next command — don't share the whole token with me in chat, put it
-> directly in the `clbg link` call.
+> It replies with a token that looks like `123456789:AAH...`. Copy it.
 
-## Step 6 — link the token
+**If the user pastes BotFather output directly**, extract the token
+(matches `\d+:AA[A-Za-z0-9_-]+`) and proceed without asking questions.
 
-```bash
-clbg link <label> <token>
-```
+## Step 5 — create the container (one command)
 
-This writes the token to the container's `.env` (0600 permissions) and
-verifies it by calling Telegram's `getMe` — if that succeeds, the bot's
-username is stored in `containers.json` for display in `clbg list`.
+Pick a label (alphanumeric + underscore/dash). Ask the user if they don't
+have one in mind. Suggest `main` for the first, `work`/`personal`/`test`
+for subsequent.
 
-## Step 7 — bootstrap the allowlist (CRITICAL for security)
+### Path A: user's Telegram ID is known
 
-The container's `access.json` starts with an empty `allowFrom`, so the bot
-will reject every message by default. You need to add the user's Telegram
-user ID. The clean way:
+If you know the user's Telegram user ID (from an existing container's
+`access.json`, or they told you), use `--allow` to skip pairing entirely:
 
 ```bash
-# Temporarily switch to pairing mode
-clbg exec <label> /telegram:access policy pairing
+clbg new <label> --token <token> --allow <telegram_user_id>
 ```
 
-Then tell the user: "DM your new bot now. It'll reply with a 6-character
-pairing code. Tell me the code."
+This does everything in one shot:
+1. Creates `~/.claude-bg/<label>/` with CLAUDE.md + memory/
+2. Creates `~/.claude/channels/telegram-<label>/` with `.env` and `access.json`
+3. Links the bot token and verifies via Telegram `getMe`
+4. Pre-populates the allowlist (security boundary — see `docs/SECURITY.md`)
+5. Pre-injects trust into `~/.claude.json` (prevents first-run dialogs)
+6. Auto-starts in detached tmux with auto-restart wrapper
+
+**Done.** Skip to Step 6 (test).
+
+### Path B: user's Telegram ID is unknown — use pairing
+
+```bash
+clbg new <label> --token <token>
+```
+
+This creates the container and starts it in **pairing mode**. Tell the
+user: "DM your new bot now. It'll reply with a 6-character pairing code."
 
 Once they give you the code:
 ```bash
-clbg exec <label> /telegram:access pair <code>
-clbg exec <label> /telegram:access policy allowlist
+clbg approve <label> <code>
 ```
 
-Verify:
-```bash
-cat ~/.claude/channels/telegram-<label>/access.json
-```
-Expected: `dmPolicy: "allowlist"`, `allowFrom` has the user's Telegram ID.
+This approves the user, adds them to the allowlist, and switches to
+allowlist mode. The bot responds immediately — no restart needed.
 
-**This is not optional.** The container runs with
+### Optional flags
+
+- `--persona coder|researcher|default` — CLAUDE.md template
+- `--claude-md <path>` — custom CLAUDE.md template
+- `--notes "description"` — free-form description
+
+### Security note
+
+**The allowlist is not optional.** The container runs with
 `--dangerously-skip-permissions`, which means every shell command gets
 auto-approved. The allowlist is the only thing stopping an unauthorized
 Telegram user from running arbitrary code. See `docs/SECURITY.md`.
 
-## Step 8 — start the background session
-
-```bash
-clbg start <label>
-```
-
-By default this attaches to the new tmux session so the user can see Claude
-boot and confirm the "Listening for channel messages from: plugin:telegram@claude-plugins-official"
-line. They detach with `Ctrl+B D`.
-
-If you're scripting and don't want to attach, use `--bg`:
-```bash
-clbg start <label> --bg
-```
-
-## Step 9 — test
+## Step 6 — test
 
 Ask the user to DM their bot. Tell them to look for:
 1. 👀 reaction on their message (within a second or two)
